@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Enregistreur voix pular</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--dim:#8b949e;--acc:#e3a83b;--rec:#f85149;--ok:#3fb950}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:900px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:24px;margin:0 0 4px}
+.sub{color:var(--dim);margin:0 0 20px;font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
+.sent{font-size:clamp(24px,5vw,38px);line-height:1.35;min-height:3em;margin:12px 0 18px;font-weight:500}
+.meta{display:flex;flex-wrap:wrap;gap:8px 18px;color:var(--dim);font-size:14px}
+.meta b{color:var(--ink)}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,input{font:inherit;font-size:16px;color:var(--ink);background:#21262d;border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 14px}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+.big{font-weight:700;font-size:20px;min-height:64px;flex:1 1 240px}
+#start,#stop{background:var(--rec);border-color:var(--rec);color:#fff}
+#ok{background:var(--ok);border-color:var(--ok);color:#06210f}
+#again{border-color:var(--acc);color:var(--acc)}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--dim);margin-right:8px;vertical-align:middle}
+.dot.on{background:var(--rec);animation:p 1s infinite}.dot.rv{background:var(--acc)}
+@keyframes p{50%{opacity:.35}}
+@media(prefers-reduced-motion:reduce){.dot.on{animation:none}}
+.meter{height:10px;background:#0b0f14;border:1px solid var(--line);border-radius:6px;overflow:hidden;margin:14px 0 6px}
+.meter i{display:block;height:100%;width:0;background:var(--ok)}
+.msg{min-height:1.5em;font-size:14px;color:var(--dim)}
+.msg.warn{color:var(--acc)}.msg.err{color:var(--rec)}.msg.good{color:var(--ok)}
+label{color:var(--dim);font-size:14px;display:flex;gap:8px;align-items:center}
+.bar{height:6px;background:#0b0f14;border-radius:4px;overflow:hidden;margin-top:10px}
+.bar i{display:block;height:100%;background:var(--acc);width:0}
+kbd{background:#21262d;border:1px solid var(--line);border-radius:4px;padding:0 5px;font-size:13px}
+details summary{cursor:pointer;font-weight:600;min-height:32px}
+.review{border:1px solid var(--acc);border-radius:10px;padding:12px;margin-top:12px}
+audio{width:100%;margin-top:6px}
+input[type=number]{width:100px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Enregistreur de voix pular</h1>
+<p class="sub">Paires texte + audio pour affiner un modèle de synthèse vocale (Piper) : WAV 22 050 Hz mono nettoyés + metadata.csv.</p>
+
+<section class="card">
+  <div class="meta">
+    <span><span class="dot" id="dot"></span><b id="state">Arrêté</b></span>
+    <span>Phrase <b id="pos">–</b> / <b id="tot">0</b></span>
+    <span>Paires validées : <b id="done">0</b></span>
+    <span>Audio : <b id="num">–</b>.wav</span>
+    <span>Total : <b id="dur">0 min</b></span>
+  </div>
+  <div class="bar"><i id="prog"></i></div>
+  <div class="sent" id="sent">Choisis ton fichier Excel dans « Importer le dataset » pour commencer.</div>
+  <div class="row">
+    <button class="big" id="start">● Commencer</button>
+    <button class="big" id="stop" hidden>■ Arrêter et écouter</button>
+    <button class="big" id="ok" hidden>✓ Valider, phrase suivante</button>
+    <button class="big" id="again" hidden>↺ Recommencer la phrase</button>
+  </div>
+  <div class="meter" id="meterBox"><i id="lvl"></i></div>
+  <div class="msg" id="msg">Lis la phrase puis <kbd>Espace</kbd> : l'audio est nettoyé et tu l'écoutes. <kbd>Espace</kbd> ou <kbd>Entrée</kbd> pour valider et passer à la suivante, <kbd>R</kbd> pour recommencer.</div>
+  <div class="review" id="rev" hidden>
+    <div class="msg" id="revLbl"></div>
+    <audio id="play" controls></audio>
+    <div class="row" style="margin-top:6px"><button id="orig">Écouter avant nettoyage</button></div>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button id="undo" disabled>Annuler la dernière validée</button>
+    <button id="skip" disabled>Sauter (sans audio)</button>
+    <button id="pause" disabled>Pause</button>
+  </div>
+  <div class="msg" id="lastLbl" style="margin-top:8px"></div>
+</section>
+
+<section class="card">
+  <details open>
+    <summary>Importer le dataset (Excel, une colonne pular)</summary>
+    <p class="msg">Fichier .xlsx, .xls, .csv ou .txt. Seule la 1re colonne de la 1re feuille est lue, une phrase par ligne, gardée telle quelle. Le numéro de ligne Excel devient le nom de l'audio. L'import se fait dès que tu choisis le fichier.</p>
+    <div class="row">
+      <label><input type="checkbox" id="hdr"> La 1re ligne est un titre (coche avant de choisir)</label>
+      <input type="file" id="file" accept=".xlsx,.xls,.csv,.txt">
+      <button id="imp">Importer</button>
+    </div>
+    <div class="msg" id="impMsg"></div>
+  </details>
+</section>
+
+<section class="card">
+  <details>
+    <summary>Exporter les paires (.zip)</summary>
+    <p class="msg">Contient <code>wavs/</code> et <code>metadata.csv</code>. Chaque audio porte le numéro de ligne de sa phrase dans ton Excel : la ligne 57 donne <code>57.wav</code> et <code>57|phrase</code>. Pour un gros volume, exporte par lots.</p>
+    <div class="row">
+      <label>Du n° <input type="number" id="from" min="1" value="1"></label>
+      <label>au n° <input type="number" id="to" min="1" value="1"></label>
+      <button id="exp">Exporter</button>
+    </div>
+    <div class="msg" id="expMsg"></div>
+  </details>
+</section>
+
+<section class="card">
+  <details>
+    <summary>Nettoyage et réglages</summary>
+    <div class="row" style="margin:8px 0"><label><input type="checkbox" id="clean" checked> Nettoyer chaque audio</label></div>
+    <p class="msg" id="rnState">Débruiteur neuronal : chargement…</p>
+    <ol class="msg" style="padding-left:20px">
+      <li>Coupe les basses sous 70 Hz (souffle, vibrations, chocs sur la table).</li>
+      <li>Retire le bourdonnement électrique (100, 150, 200, 250 Hz).</li>
+      <li>Débruitage par réseau de neurones RNNoise (Xiph), à 48 kHz.</li>
+      <li>Réduction douce du bruit résiduel, apprise dans tes silences.</li>
+      <li>Coupe les silences du début et de la fin, puis égalise le volume (même niveau pour tous les audios).</li>
+    </ol>
+    <ul class="msg" style="padding-left:18px">
+      <li>Laisse ½ seconde de silence avant de lire : le débruiteur s'en sert pour reconnaître le bruit.</li>
+      <li>Pièce calme, même micro, même distance (≈ 20 cm), même ton. Lis naturellement, sans chanter.</li>
+      <li>Tout est gardé dans ce navigateur entre les séances. Exporte régulièrement comme sauvegarde.</li>
+    </ul>
+    <div class="row"><button id="wipe">Tout effacer</button><span class="msg" id="wipeMsg"></span></div>
+  </details>
+</section>
+</main>
+
+<script>
+{
+const SR=22050,RN_URL='https://cdn.jsdelivr.net/npm/@shiguredo/rnnoise-wasm@2025.1.5/dist/rnnoise.js';
+const $=i=>document.getElementById(i);
+let db,list=[],pos=0,pairs=[],noise=null;
+let stream,ctx,proc,src,chunks=[],mode='idle',busy=false,pending=null,rn=null;
+
+// ---------- Stockage (IndexedDB, repli en mémoire) ----------
+const mem={kv:new Map(),audio:new Map()};
+function openDB(){return new Promise((ok,ko)=>{try{const r=indexedDB.open('ndaygu_voix2',1);r.onupgradeneeded=()=>{r.result.createObjectStore('kv');r.result.createObjectStore('audio')};r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)}catch(e){ko(e)}})}
+function tx(store,mode,fn){
+  if(!db){const m=mem[store],s={get:k=>({result:m.get(k)}),put:(v,k)=>{m.set(k,v)},delete:k=>{m.delete(k)},clear:()=>m.clear()};const r=fn(s);return Promise.resolve(r&&r.result)}
+  return new Promise((ok,ko)=>{const t=db.transaction(store,mode),r=fn(t.objectStore(store));t.oncomplete=()=>ok(r&&r.result);t.onerror=()=>ko(t.error)})}
+const kvGet=k=>tx('kv','readonly',s=>s.get(k)),kvSet=(k,v)=>tx('kv','readwrite',s=>s.put(v,k));
+const aGet=k=>tx('audio','readonly',s=>s.get(k)),aSet=(k,v)=>tx('audio','readwrite',s=>s.put(v,k)),aDel=k=>tx('audio','readwrite',s=>s.delete(k));
+async function save(){await kvSet('list',list);await kvSet('pos',pos);await kvSet('pairs',pairs);await kvSet('noise',noise?Array.from(noise):null)}
+
+function say(t,c=''){const m=$('msg');m.textContent=t;m.className='msg '+c}
+
+function render(){
+  const n=list.length,cur=list[pos];
+  $('tot').textContent=n;$('done').textContent=pairs.length;$('num').textContent=cur?cur.r:'–';
+  const sec=pairs.reduce((a,p)=>a+p.dur,0);
+  $('dur').textContent=sec<3600?(sec/60).toFixed(1)+' min':(sec/3600).toFixed(2)+' h';
+  $('prog').style.width=n?(Math.min(pos,n)/n*100)+'%':'0';
+  $('pos').textContent=n?Math.min(pos+1,n):'–';
+  $('sent').textContent=!n?'Choisis ton fichier Excel dans « Importer le dataset » pour commencer.':pos>=n?'Toutes les phrases sont faites. Exporte tes paires.':cur.t;
+  $('start').hidden=mode!=='idle';$('stop').hidden=mode!=='rec';$('ok').hidden=mode!=='review';$('again').hidden=mode==='idle';
+  $('rev').hidden=mode!=='review';$('meterBox').hidden=mode==='review';
+  $('stop').disabled=$('ok').disabled=busy;
+  $('skip').disabled=$('pause').disabled=mode==='idle'||busy;
+  $('undo').disabled=!pairs.length||busy||mode==='review';
+  const d=$('dot');d.className='dot'+(mode==='rec'?' on':mode==='review'?' rv':'');
+  $('state').textContent=busy?'Nettoyage…':mode==='rec'?'Enregistrement':mode==='review'?'À écouter':'Arrêté';
+  $('to').value=Math.max(1,...pairs.map(p=>p.n),...list.map(o=>o.r));
+}
+
+// ---------- Micro ----------
+async function startSession(){
+  if(!list.length&&$('file').files[0])await doImport();
+  if(!list.length){say('Aucune phrase chargée. '+($('impMsg').textContent||'Choisis ton fichier Excel dans « Importer le dataset ».'),'warn');return}
+  if(pos>=list.length){say('Toutes les phrases sont faites.','warn');return}
+  try{if(!stream)stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
+  catch(e){say('Micro refusé ou indisponible. Ouvre la page dans Chrome sur ordinateur, ou depuis ton site en https.','err');return}
+  ctx=ctx||new AudioContext();await ctx.resume();
+  if(!proc){src=ctx.createMediaStreamSource(stream);proc=ctx.createScriptProcessor(4096,1,1);
+    const mute=ctx.createGain();mute.gain.value=0;
+    proc.onaudioprocess=e=>{if(mode!=='rec'||busy)return;const d=e.inputBuffer.getChannelData(0);chunks.push(new Float32Array(d));
+      let pk=0;for(let i=0;i<d.length;i++){const v=Math.abs(d[i]);if(v>pk)pk=v}
+      const l=$('lvl');l.style.width=Math.min(100,pk*100)+'%';l.style.background=pk>.9?'var(--rec)':pk>.6?'var(--acc)':'var(--ok)'};
+    src.connect(proc);proc.connect(mute);mute.connect(ctx.destination)}
+  record();
+}
+function record(){chunks=[];pending=null;mode='rec';$('play').pause();render();say('Lis la phrase, puis Espace pour arrêter et écouter.')}
+function pauseSession(){mode='idle';chunks=[];pending=null;$('play').pause();$('lvl').style.width='0';render();say('En pause. « Commencer » pour reprendre à cette phrase.')}
+function take(){const c=chunks;chunks=[];const n=c.reduce((a,b)=>a+b.length,0),x=new Float32Array(n);let o=0;for(const b of c){x.set(b,o);o+=b.length}return x}
+
+// ---------- Nettoyage ----------
+async function loadRN(){
+  try{const m=await import(RN_URL);rn=await m.Rnnoise.load();$('rnState').textContent='Débruiteur neuronal RNNoise : prêt.';$('rnState').className='msg good'}
+  catch(e){rn=null;$('rnState').textContent='Débruiteur neuronal indisponible (pas d\'internet ?) : seul le filtre de secours est utilisé. Recharge la page connecté.';$('rnState').className='msg warn'}
+}
+async function convert(x,from,to,clean){
+  const oc=new OfflineAudioContext(1,Math.ceil(x.length*to/from),to),b=oc.createBuffer(1,x.length,from);b.copyToChannel(x,0);
+  const s=oc.createBufferSource();s.buffer=b;let node=s;
+  if(clean){
+    const hp=oc.createBiquadFilter();hp.type='highpass';hp.frequency.value=70;hp.Q.value=.707;node.connect(hp);node=hp;
+    for(const f of[100,150,200,250]){const n=oc.createBiquadFilter();n.type='notch';n.frequency.value=f;n.Q.value=30;node.connect(n);node=n}
+  }
+  node.connect(oc.destination);s.start();return (await oc.startRendering()).getChannelData(0).slice();
+}
+function rnnoise(x){
+  const st=rn.createDenoiseState(),F=rn.frameSize,y=new Float32Array(x.length),buf=new Float32Array(F);
+  for(let o=0;o+F<=x.length;o+=F){for(let i=0;i<F;i++)buf[i]=x[o+i]*32768;st.processFrame(buf);for(let i=0;i<F;i++)y[o+i]=buf[i]/32768}
+  st.destroy();return y;
+}
+function fft(re,im){
+  const n=re.length;
+  for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){[re[i],re[j]]=[re[j],re[i]];[im[i],im[j]]=[im[j],im[i]]}}
+  for(let len=2;len<=n;len<<=1){const a=-2*Math.PI/len,wr=Math.cos(a),wi=Math.sin(a);
+    for(let i=0;i<n;i+=len){let cr=1,ci=0;for(let k=0;k<len/2;k++){const p=i+k,q=p+len/2,tr=re[q]*cr-im[q]*ci,ti=re[q]*ci+im[q]*cr;
+      re[q]=re[p]-tr;im[q]=im[p]-ti;re[p]+=tr;im[p]+=ti;const t=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=t}}}
+}
+function denoise(x,alpha,floor){
+  const N=1024,H=256,B=N/2+1,w=new Float32Array(N);for(let i=0;i<N;i++)w[i]=Math.sqrt(.5-.5*Math.cos(2*Math.PI*i/N));
+  const L=x.length+2*N,y=new Float32Array(L),xp=new Float32Array(L);xp.set(x,N);
+  const F=Math.floor((L-N)/H)+1,mags=[],en=new Float32Array(F),re=new Float32Array(N),im=new Float32Array(N);
+  for(let f=0;f<F;f++){const o=f*H;for(let i=0;i<N;i++){re[i]=xp[o+i]*w[i];im[i]=0}fft(re,im);
+    const m=new Float32Array(B);let e=0;for(let k=0;k<B;k++){m[k]=Math.hypot(re[k],im[k]);e+=m[k]*m[k]}mags.push(m);en[f]=e}
+  // profil de bruit : trames les plus calmes de cet audio, mélangé avec le profil appris
+  const inner=[];for(let f=0;f<F;f++)if(f*H>=N&&f*H+N<=x.length+N)inner.push(f);
+  const srt=inner.map(f=>en[f]).sort((a,b)=>a-b),base=srt[Math.floor(srt.length*.05)]||0;
+  const quiet=base>0?inner.filter(f=>en[f]<=base*4):[];
+  let prof=null;
+  if(quiet.length>=6){const p=new Float32Array(B);for(const f of quiet)for(let k=0;k<B;k++)p[k]+=mags[f][k]/quiet.length;
+    noise=noise?noise.map((v,k)=>.8*v+.2*p[k]):p;prof=noise}
+  else if(noise)prof=noise;
+  if(!prof)return x;
+  let gp=new Float32Array(B).fill(1);
+  for(let f=0;f<F;f++){const o=f*H;for(let i=0;i<N;i++){re[i]=xp[o+i]*w[i];im[i]=0}fft(re,im);
+    const m=mags[f],g=new Float32Array(B);
+    for(let k=0;k<B;k++)g[k]=Math.max(floor,1-alpha*prof[k]/(m[k]+1e-9));
+    for(let k=0;k<B;k++){const s=(g[Math.max(0,k-1)]+g[k]+g[Math.min(B-1,k+1)])/3;g[k]=.6*s+.4*gp[k]}gp=g;
+    for(let k=0;k<B;k++){re[k]*=g[k];im[k]*=g[k];if(k>0&&k<N/2){re[N-k]=re[k];im[N-k]=-im[k]}}
+    for(let i=0;i<N;i++)im[i]=-im[i];fft(re,im);
+    for(let i=0;i<N;i++)y[o+i]+=re[i]/N*w[i]*.5}
+  return y.slice(N,N+x.length);
+}
+function trim(x){
+  const w=Math.round(SR*.02),n=Math.floor(x.length/w);if(n<3)return null;
+  const r=[];let mx=0;for(let i=0;i<n;i++){let s=0;for(let j=i*w;j<(i+1)*w;j++)s+=x[j]*x[j];const v=Math.sqrt(s/w);r.push(v);if(v>mx)mx=v}
+  if(mx<.008)return null;const th=Math.max(.004,mx*.06);
+  const a=r.findIndex(v=>v>th),b=r.length-1-[...r].reverse().findIndex(v=>v>th);
+  const pad=Math.round(.05*SR),y=x.slice(Math.max(0,a*w-pad),Math.min(x.length,(b+1)*w+pad));
+  return{y,voiced:r.filter(v=>v>th)};
+}
+function level(y,voiced){
+  const rms=Math.sqrt(voiced.reduce((a,v)=>a+v*v,0)/voiced.length);let pk=0;for(const v of y)pk=Math.max(pk,Math.abs(v));
+  const g=Math.min(.1/(rms+1e-9),.95/(pk+1e-9));for(let i=0;i<y.length;i++)y[i]*=g;
+  const f=Math.min(Math.round(.01*SR),y.length>>1);for(let i=0;i<f;i++){y[i]*=i/f;y[y.length-1-i]*=i/f}return y;
+}
+function wav(x){
+  const b=new ArrayBuffer(44+x.length*2),v=new DataView(b),w=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))};
+  w(0,'RIFF');v.setUint32(4,36+x.length*2,true);w(8,'WAVE');w(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,SR,true);v.setUint32(28,SR*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,x.length*2,true);
+  for(let i=0;i<x.length;i++){const s=Math.max(-1,Math.min(1,x[i]));v.setInt16(44+i*2,s<0?s*0x8000:s*0x7fff,true)}
+  return new Blob([b],{type:'audio/wav'});
+}
+async function processAudio(raw){
+  let clip=false;for(const v of raw)if(Math.abs(v)>.98){clip=true;break}
+  const sr=ctx.sampleRate,orig=await convert(raw,sr,SR,false),clean=$('clean').checked;
+  let x;
+  if(clean){
+    let h=await convert(raw,sr,48000,true);
+    if(rn)h=rnnoise(h);
+    x=await convert(h,48000,SR,false);
+    x=rn?denoise(x,1.0,.3):denoise(x,1.6,.12);
+  }else x=orig;
+  const t=trim(x);if(!t)return null;
+  const y=clean?level(t.y,t.voiced):t.y;
+  return{blob:wav(y),orig:wav(orig),dur:y.length/SR,clip};
+}
+
+// ---------- Actions ----------
+async function stopAndReview(){
+  if(mode!=='rec'||busy)return;busy=true;render();
+  const raw=take(),cur=list[pos];
+  const r=raw.length>2048?await processAudio(raw):null;
+  busy=false;
+  if(!r){record();say('Aucune voix détectée : relis la phrase.','err');return}
+  pending={...r,n:cur.r,text:cur.t,s:pos};mode='review';render();
+  $('play').src=URL.createObjectURL(r.blob);$('play').play().catch(()=>{});
+  $('revLbl').textContent='Résultat nettoyé : '+cur.r+'.wav ('+r.dur.toFixed(1)+' s)';
+  const warn=r.clip?'Saturation : le son a été trop fort, recommence un peu plus loin du micro. ':r.dur<.7?'Très court, vérifie que la phrase est complète. ':r.dur>15?'Plus de 15 s. ':'';
+  say((warn||'Écoute le résultat. ')+'Espace ou Entrée pour valider, R pour recommencer.',warn?'warn':'');
+}
+async function validate(){
+  if(mode!=='review'||!pending||busy)return;busy=true;
+  const p=pending;await aSet(p.n,{blob:p.blob,text:p.text});
+  const i=pairs.findIndex(q=>q.n===p.n);if(i>=0)pairs.splice(i,1);
+  pairs.push({n:p.n,text:p.text,s:p.s,dur:p.dur});pos=p.s+1;await save();busy=false;
+  $('lastLbl').textContent='Dernier validé : '+p.n+'.wav — '+p.text;
+  if(pos>=list.length){mode='idle';pending=null;render();say('Terminé : toutes les phrases sont enregistrées. Exporte tes paires.','good');return}
+  record();say(p.n+'.wav validé. Lis la phrase suivante.','good');
+}
+function again(){if(mode==='idle'||busy)return;record();say('Recommence la phrase quand tu veux.')}
+async function skip(){if(mode==='idle'||busy)return;pos++;await save();if(pos>=list.length){mode='idle';render();say('Fin de la liste.','good')}else{record();say('Phrase sautée, aucun audio créé.')}}
+async function undo(){
+  if(!pairs.length||busy||mode==='review')return;const p=pairs.pop();await aDel(p.n);pos=p.s;await save();
+  $('lastLbl').textContent='';if(mode==='rec')record();else render();say(p.n+'.wav supprimé. Sa phrase est de nouveau affichée.','warn');
+}
+$('orig').onclick=()=>{if(!pending)return;const a=$('play');const showOrig=!a.dataset.o;a.dataset.o=showOrig?'1':'';
+  a.src=URL.createObjectURL(showOrig?pending.orig:pending.blob);a.play().catch(()=>{});$('orig').textContent=showOrig?'Écouter après nettoyage':'Écouter avant nettoyage'};
+
+// ---------- Import ----------
+async function doImport(){
+  const f=$('file').files[0];if(!f){$('impMsg').textContent='Choisis un fichier.';return}
+  let rows=[];
+  try{
+    if(/\.(xlsx|xls)$/i.test(f.name)){
+      if(typeof XLSX==='undefined'){$('impMsg').textContent='Lecteur Excel non chargé : il faut être connecté à internet à l\'ouverture de la page.';return}
+      const wb=XLSX.read(await f.arrayBuffer(),{type:'array'}),sh=wb.Sheets[wb.SheetNames[0]];
+      rows=XLSX.utils.sheet_to_json(sh,{header:1,blankrows:true,defval:''}).map(r=>String(r[0]??''));
+    }else rows=(await f.text()).split(/\r?\n/).map(l=>l.split(/\t|;/)[0]);
+  }catch(e){$('impMsg').textContent='Impossible de lire ce fichier.';return}
+  rows=rows.map((s,i)=>({t:s.replace(/\|/g,' ').replace(/\s+/g,' ').trim(),r:i+1})).filter(o=>o.t&&!($('hdr').checked&&o.r===1));
+  if(!rows.length){$('impMsg').textContent='Aucune phrase trouvée dans la 1re colonne.';return}
+  list=list.concat(rows);await save();$('file').value='';
+  $('impMsg').textContent=rows.length+' phrases importées. 1re phrase : n° '+rows[0].r+' « '+rows[0].t+' »';render();
+}
+
+// ---------- Export zip ----------
+const CRC=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+function crc32(u){let c=0xFFFFFFFF;for(let i=0;i<u.length;i++)c=CRC[(c^u[i])&255]^(c>>>8);return(c^0xFFFFFFFF)>>>0}
+async function zip(files){
+  const parts=[],cen=[],enc=new TextEncoder();let off=0;
+  for(const f of files){
+    const name=enc.encode(f.name),data=f.data instanceof Uint8Array?f.data:new Uint8Array(await f.data.arrayBuffer()),crc=crc32(data);
+    const h=new DataView(new ArrayBuffer(30));h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint16(6,0x0800,true);
+    h.setUint32(14,crc,true);h.setUint32(18,data.length,true);h.setUint32(22,data.length,true);h.setUint16(26,name.length,true);parts.push(h.buffer,name,data);
+    const c=new DataView(new ArrayBuffer(46));c.setUint32(0,0x02014b50,true);c.setUint16(4,20,true);c.setUint16(6,20,true);c.setUint16(8,0x0800,true);
+    c.setUint32(16,crc,true);c.setUint32(20,data.length,true);c.setUint32(24,data.length,true);c.setUint16(28,name.length,true);c.setUint32(42,off,true);
+    cen.push(c.buffer,name);off+=30+name.length+data.length}
+  const cs=cen.reduce((a,b)=>a+b.byteLength,0),e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,cs,true);e.setUint32(16,off,true);
+  return new Blob([...parts,...cen,e.buffer],{type:'application/zip'});
+}
+async function doExport(){
+  const a=Math.max(1,+$('from').value||1),b=+$('to').value||Infinity;
+  const files=[],lines=[];$('expMsg').textContent='Préparation…';
+  for(const p of [...pairs].sort((x,y)=>x.n-y.n)){if(p.n<a||p.n>b)continue;const r=await aGet(p.n);if(!r)continue;files.push({name:'wavs/'+p.n+'.wav',data:r.blob});lines.push(p.n+'|'+p.text)}
+  if(!files.length){$('expMsg').textContent='Aucune paire dans cet intervalle.';return}
+  files.unshift({name:'metadata.csv',data:new TextEncoder().encode(lines.join('\n')+'\n')});
+  const z=await zip(files),l=document.createElement('a');l.href=URL.createObjectURL(z);l.download='paires_pular_'+a+'-'+b+'.zip';
+  document.body.appendChild(l);l.click();l.remove();
+  $('expMsg').textContent=(files.length-1)+' paires exportées ('+(z.size/1048576).toFixed(1)+' Mo).';
+}
+
+// ---------- Événements ----------
+$('start').onclick=startSession;$('stop').onclick=stopAndReview;$('ok').onclick=validate;$('again').onclick=again;
+$('skip').onclick=skip;$('undo').onclick=undo;$('pause').onclick=pauseSession;
+$('imp').onclick=doImport;$('file').onchange=doImport;$('exp').onclick=doExport;
+let arm=0;$('wipe').onclick=async()=>{
+  if(Date.now()-arm>4000){arm=Date.now();$('wipeMsg').textContent='Clique encore pour confirmer (efface phrases et audios).';return}
+  mode='idle';pending=null;await tx('audio','readwrite',s=>s.clear());list=[];pairs=[];pos=0;noise=null;await save();$('lastLbl').textContent='';$('wipeMsg').textContent='Tout est effacé.';render()};
+document.addEventListener('keydown',e=>{
+  if(/INPUT|TEXTAREA/.test(e.target.tagName)&&e.target.type!=='checkbox')return;
+  if(e.code==='Space'){e.preventDefault();mode==='idle'?startSession():mode==='rec'?stopAndReview():validate()}
+  else if(e.key==='Enter'){if(mode==='review'){e.preventDefault();validate()}}
+  else if(e.key==='r'||e.key==='R')again();
+});
+new MutationObserver(()=>{$('play').dataset.o='';$('orig').textContent='Écouter avant nettoyage'}).observe($('revLbl'),{childList:true});
+
+(async()=>{
+  try{db=await openDB();list=(await kvGet('list')||[]).map((s,i)=>typeof s==='string'?{t:s,r:i+1}:s);pos=await kvGet('pos')||0;pairs=await kvGet('pairs')||[];const nz=await kvGet('noise');noise=nz?Float32Array.from(nz):null}
+  catch(e){db=null;say('Stockage indisponible : rien ne sera gardé si tu fermes la page. Exporte avant de fermer.','warn')}
+  render();loadRN();
+})();
+}
+</script>
+</body>
+</html>
